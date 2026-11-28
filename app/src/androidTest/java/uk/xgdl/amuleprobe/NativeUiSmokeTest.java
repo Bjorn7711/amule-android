@@ -7,6 +7,7 @@ import android.content.SharedPreferences;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.uiautomator.By;
+import androidx.test.uiautomator.StaleObjectException;
 import androidx.test.uiautomator.UiDevice;
 import androidx.test.uiautomator.UiObject2;
 import androidx.test.uiautomator.Until;
@@ -86,9 +87,9 @@ public final class NativeUiSmokeTest {
 
     private void navigate(String label) {
         findResource("native_menu").click();
-        UiObject2 item = device.wait(Until.findObject(By.text(label)), UI_TIMEOUT_MS);
-        assertNotNull("Navigation item: " + label, item);
-        item.click();
+        UiObject2 menu = device.wait(Until.findObject(By.clazz("android.widget.ListView")), UI_TIMEOUT_MS);
+        assertNotNull("Navigation menu", menu);
+        clickFresh(menu, By.text(label), "Navigation item: " + label);
         assertTitle(label);
     }
 
@@ -99,9 +100,24 @@ public final class NativeUiSmokeTest {
         spinner.click();
         UiObject2 choices = device.wait(Until.findObject(By.clazz("android.widget.ListView")), UI_TIMEOUT_MS);
         assertNotNull("Preference choices", choices);
-        UiObject2 option = choices.findObject(By.text(label));
-        assertNotNull("Preference option: " + label, option);
-        option.click();
+        clickFresh(choices, By.text(label), "Preference option: " + label);
+    }
+
+    /** Popup menus and preference lists are rebuilt during their open animation. Reacquire
+     * the matching node if UiAutomator invalidates its accessibility handle before click. */
+    private void clickFresh(UiObject2 container, androidx.test.uiautomator.BySelector selector,
+            String description) {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            UiObject2 item = container.findObject(selector);
+            assertNotNull(description, item);
+            try {
+                item.click();
+                return;
+            } catch (StaleObjectException stale) {
+                device.waitForIdle();
+            }
+        }
+        throw new AssertionError(description + " remained stale after retries");
     }
 
     private UiObject2 findResource(String name) {

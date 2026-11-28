@@ -36,10 +36,14 @@ public final class AmuleService extends Service {
     public static final String ACTION_STOP_FOR_DATA_TRANSFER = "uk.xgdl.amuleprobe.STOP_FOR_DATA_TRANSFER";
     public static final String DATA_TRANSFER_STOPPED = "data_transfer_stopped";
     public static final String ACTION_RESTART_API = "uk.xgdl.amuleprobe.RESTART_API";
+    public static final String ACTION_RESTART_CONFIGURATION = "uk.xgdl.amuleprobe.RESTART_CONFIGURATION";
     public static final String PREFS = "amule_runtime";
     public static final String READY = "ready";
     public static final String ADMIN_PASSWORD = "admin_password";
     private static final String EC_PASSWORD = "ec_password";
+    public static final String REMOTE_ENABLED = "remote_enabled";
+    public static final String REMOTE_HOST = "remote_host";
+    public static final String REMOTE_PORT = "remote_port";
     public static final String LAST_ERROR = "last_error";
 
     private static final String TAG = "aMuleService";
@@ -97,6 +101,8 @@ public final class AmuleService extends Service {
             stopSelf(startId);
             return START_NOT_STICKY;
         }
+        boolean restartConfiguration = intent != null
+                && ACTION_RESTART_CONFIGURATION.equals(intent.getAction());
         stopRequested = false;
 
         Notification notification = buildNotification();
@@ -110,9 +116,31 @@ public final class AmuleService extends Service {
         watchDefaultNetwork();
         startHealthMonitor();
 
+        if (restartConfiguration) {
+            synchronized (this) {
+                stopCore();
+                stopRequested = false;
+                Notification restartedNotification = buildNotification();
+                if (Build.VERSION.SDK_INT >= 34) {
+                    startForeground(NOTIFICATION_ID, restartedNotification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                } else {
+                    startForeground(NOTIFICATION_ID, restartedNotification);
+                }
+                startHealthMonitor();
+                starting = true;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putBoolean(READY, false).putString(LAST_ERROR, "").apply();
+                new Thread(this::startCore, "aMule-configuration-restart").start();
+            }
+            return START_STICKY;
+        }
+
         if (intent != null && ACTION_RESTART_API.equals(intent.getAction())) {
             synchronized (this) {
-                if (daemon != null && daemon.isAlive()) {
+                boolean remote = getSharedPreferences(PREFS, MODE_PRIVATE)
+                        .getBoolean(REMOTE_ENABLED, false);
+                if (remote || (daemon != null && daemon.isAlive())) {
                     nextRecoveryAtMillis = 0;
                     restartWebApiAfterFailure();
                 }
@@ -120,7 +148,12 @@ public final class AmuleService extends Service {
         }
 
         synchronized (this) {
-            if (!starting && (daemon == null || !daemon.isAlive())) {
+            boolean remote = getSharedPreferences(PREFS, MODE_PRIVATE)
+                    .getBoolean(REMOTE_ENABLED, false);
+            boolean runtimeMissing = remote
+                    ? api == null || !api.isAlive()
+                    : daemon == null || !daemon.isAlive();
+            if (!starting && runtimeMissing) {
                 starting = true;
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                         .putBoolean(READY, false).putBoolean(DATA_TRANSFER_STOPPED, false)
@@ -146,21 +179,36 @@ public final class AmuleService extends Service {
             if (isUpnpEnabled(config) && multicastLock != null && !multicastLock.isHeld()) {
                 multicastLock.acquire();
             }
-            copyAssets("webui", new File(getFilesDir(), "webui"));
-
             android.content.SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-            String ecPassword = prefs.getString(EC_PASSWORD, null);
-            if (ecPassword == null || ecPassword.isEmpty()) ecPassword = randomSecret();
+            boolean remote = prefs.getBoolean(REMOTE_ENABLED, false);
+            String ecPassword;
+            String ecHost;
+            int ecPort;
+            if (remote) {
+                ecHost = prefs.getString(REMOTE_HOST, "").trim();
+                ecPort = prefs.getInt(REMOTE_PORT, 4712);
+                if (ecHost.isEmpty() || ecHost.contains("\n") || ecHost.contains("\r")) {
+                    throw new IOException("Enter a valid remote aMule host");
+                }
+                ecPassword = RemoteCredentialStore.read(this);
+                if (ecPassword.isEmpty()) throw new IOException("Enter the remote EC password");
+            } else {
+                ecHost = "127.0.0.1";
+                ecPort = 4712;
+                ecPassword = prefs.getString(EC_PASSWORD, null);
+                if (ecPassword == null || ecPassword.isEmpty()) ecPassword = randomSecret();
+            }
             String adminPassword = prefs.getString(ADMIN_PASSWORD, null);
             if (adminPassword == null || adminPassword.isEmpty()) adminPassword = randomSecret();
-            if (!prefs.edit().putString(EC_PASSWORD, ecPassword)
-                    .putString(ADMIN_PASSWORD, adminPassword).commit()) {
+            android.content.SharedPreferences.Editor credentialEdit = prefs.edit()
+                    .putString(ADMIN_PASSWORD, adminPassword);
+            if (!remote) credentialEdit.putString(EC_PASSWORD, ecPassword);
+            if (!credentialEdit.commit()) {
                 throw new IOException("Could not save the aMule login credentials");
             }
             writePrivateFile(new File(config, "amuleapi.conf"),
-                    "[Server]\nBindAddress=127.0.0.1\nPort=4713\nStaticRoot="
-                            + new File(getFilesDir(), "webui").getAbsolutePath()
-                            + "\n[EC]\nHost=127.0.0.1\nPort=4712\nPassword=" + ecPassword
+                    "[Server]\nBindAddress=127.0.0.1\nPort=4713\n"
+                            + "[EC]\nHost=" + ecHost + "\nPort=" + ecPort + "\nPassword=" + ecPassword
                             + "\nEncryption=1\n");
 
             File nativeDir = new File(getApplicationInfo().nativeLibraryDir);
@@ -171,16 +219,18 @@ public final class AmuleService extends Service {
             }
 
             File daemonLog = new File(config, "amuled.log");
-            ProcessBuilder daemonBuilder = new ProcessBuilder(
-                    daemonBinary.getAbsolutePath(), "--config-dir", config.getAbsolutePath(),
-                    "--ec-config", "--enable-stdin", "--log-stdout");
-            daemonBuilder.redirectErrorStream(true).redirectOutput(daemonLog);
-            if (stopRequested) return;
-            daemon = daemonBuilder.start();
-            daemon.getOutputStream().write((ecPassword + "\n").getBytes("UTF-8"));
-            daemon.getOutputStream().close();
+            if (!remote) {
+                ProcessBuilder daemonBuilder = new ProcessBuilder(
+                        daemonBinary.getAbsolutePath(), "--config-dir", config.getAbsolutePath(),
+                        "--ec-config", "--enable-stdin", "--log-stdout");
+                daemonBuilder.redirectErrorStream(true).redirectOutput(daemonLog);
+                if (stopRequested) return;
+                daemon = daemonBuilder.start();
+                daemon.getOutputStream().write((ecPassword + "\n").getBytes("UTF-8"));
+                daemon.getOutputStream().close();
 
-            if (!waitForPort(4712, 30000)) throw new IOException("aMule daemon did not open its control port");
+                if (!waitForPort(4712, 30000)) throw new IOException("aMule daemon did not open its control port");
+            }
 
             ProcessBuilder setAdmin = new ProcessBuilder(apiBinary.getAbsolutePath(),
                     "--config-dir", config.getAbsolutePath(), "--set-admin-pass=" + adminPassword);
@@ -190,12 +240,12 @@ public final class AmuleService extends Service {
                 throw new IOException("Could not initialise the aMule web login");
             }
 
-            startWebApiWithRetry(apiBinary, config);
+            startWebApiWithRetry(apiBinary, config, !remote);
 
             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                     .putString(ADMIN_PASSWORD, adminPassword).putBoolean(READY, true)
                     .putString(LAST_ERROR, "").apply();
-            startDownloadExporter(downloads);
+            if (!remote) startDownloadExporter(downloads);
             coreReady = true;
             resetRecoveryBackoff();
             checkStorageSafely();
@@ -219,12 +269,16 @@ public final class AmuleService extends Service {
         }
     }
 
-    private void startWebApiWithRetry(File apiBinary, File config) throws Exception {
-        long deadline = System.currentTimeMillis() + 90_000;
+    private void startWebApiWithRetry(File apiBinary, File config, boolean requireDaemon) throws Exception {
+        // Remote EC connection failures should reach the UI promptly. A working remote
+        // connection can take several retries to settle, so retain a short grace period;
+        // standalone startup keeps its longer daemon startup window.
+        boolean remote = !requireDaemon;
+        long deadline = System.currentTimeMillis() + (remote ? 30_000 : 90_000);
         int attempt = 0;
         while (System.currentTimeMillis() < deadline) {
             if (stopRequested) throw new IOException("aMule startup was stopped");
-            if (daemon == null || !daemon.isAlive()) {
+            if (requireDaemon && (daemon == null || !daemon.isAlive())) {
                 throw new IOException("aMule daemon stopped before its web interface was ready");
             }
 
@@ -248,12 +302,19 @@ public final class AmuleService extends Service {
             android.util.Log.w(TAG, "aMule web interface did not connect to the daemon on attempt " + attempt);
             stopProcess(api);
             api = null;
-            if (daemon == null || !daemon.isAlive()) {
+            if (requireDaemon && (daemon == null || !daemon.isAlive())) {
                 throw new IOException("aMule daemon stopped before its web interface was ready");
             }
             Thread.sleep(1000);
         }
 
+        if (remote) {
+            android.content.SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+            String host = prefs.getString(REMOTE_HOST, "").trim();
+            int port = prefs.getInt(REMOTE_PORT, 4712);
+            throw new IOException("Could not connect to the remote aMule core at " + host + ":" + port
+                    + " within 30 seconds. Check the remote host and EC port, confirm EC is enabled and the password is correct, then retry.");
+        }
         throw new IOException("aMule web interface did not start after retrying the daemon control connection");
     }
 
@@ -295,8 +356,9 @@ public final class AmuleService extends Service {
     private void checkCoreHealth() {
         if (stopRequested || starting || recoveringApi) return;
 
+        boolean remote = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(REMOTE_ENABLED, false);
         Process currentDaemon = daemon;
-        if (currentDaemon == null || !currentDaemon.isAlive()) {
+        if (!remote && (currentDaemon == null || !currentDaemon.isAlive())) {
             if (System.currentTimeMillis() >= nextRecoveryAtMillis) restartCoreAfterFailure();
             return;
         }
@@ -350,7 +412,8 @@ public final class AmuleService extends Service {
             if (stopRequested) return;
             File config = new File(getFilesDir(), "amule");
             File apiBinary = new File(getApplicationInfo().nativeLibraryDir, "libamuleapi.so");
-            if (daemon == null || !daemon.isAlive()) {
+            boolean remote = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(REMOTE_ENABLED, false);
+            if (!remote && (daemon == null || !daemon.isAlive())) {
                 throw new IOException("aMule daemon stopped during web interface recovery");
             }
             if (!apiBinary.canExecute()) throw new IOException("aMule web API binary is missing");
@@ -358,8 +421,8 @@ public final class AmuleService extends Service {
             stopProcess(api);
             api = null;
             if (stopRequested) return;
-            startWebApiWithRetry(apiBinary, config);
-            if (daemon == null || !daemon.isAlive()) {
+            startWebApiWithRetry(apiBinary, config, !remote);
+            if (!remote && (daemon == null || !daemon.isAlive())) {
                 throw new IOException("aMule daemon stopped during web interface recovery");
             }
 
@@ -491,26 +554,6 @@ public final class AmuleService extends Service {
         if (!file.setReadable(false, false) || !file.setWritable(false, false)
                 || !file.setReadable(true, true) || !file.setWritable(true, true)) {
             throw new IOException("Could not restrict permissions on " + file.getName());
-        }
-    }
-
-    private void copyAssets(String assetDir, File destination) throws IOException {
-        if (!destination.exists() && !destination.mkdirs()) throw new IOException("Cannot create web assets folder");
-        String[] children = getAssets().list(assetDir);
-        if (children == null) return;
-        for (String child : children) {
-            String path = assetDir + "/" + child;
-            File target = new File(destination, child);
-            String[] nested = getAssets().list(path);
-            if (nested != null && nested.length > 0) {
-                copyAssets(path, target);
-            } else {
-                try (InputStream in = getAssets().open(path); FileOutputStream out = new FileOutputStream(target)) {
-                    byte[] buffer = new byte[8192];
-                    int count;
-                    while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
-                }
-            }
         }
     }
 

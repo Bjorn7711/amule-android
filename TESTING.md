@@ -47,6 +47,8 @@ This records manual checks of the Android preview build and the areas still awai
 
 ## Automated CI
 
+For a connected physical device, run `./scripts/android-native-ui-smoke-test.sh`. This builds and installs the debug APK with `adb install -r`, runs the native UI instrumentation test, and removes only the temporary instrumentation package. It preserves the installed app and its private settings; avoid invoking Gradle's `connectedDebugAndroidTest` task directly when the device's app data must be retained, because its test runner uninstalls the app after the run.
+
 The `Android build and tests` workflow builds the packaged debug APK from a clean checkout with the pinned Android NDK available to strip the bundled native executables. On an Android 16/API 36 x86_64 emulator, it installs a test-host variant without the ARM64 executables and runs the five exporter instrumentation tests. It then installs the packaged APK, starts aMule, and checks the native daemon, local API, foreground service, and the status, downloads, shared-file and shared-directory endpoints. On the native-interface branch, one further instrumentation test opens every main screen through the menu, switches to Spanish, checks the translated titles, and switches back to English. After those checks pass, the workflow retains that exact APK and a SHA-256 file as a downloadable artifact of the run for 30 days. The artifact is a debug build; the separately published release APK may have a different checksum because it is built on another host. This emulator can run the packaged ARM64 executables through Android's ARM translation layer. Physical ARM64 device testing remains a separate check.
 
 ## UPnP port-mapping test

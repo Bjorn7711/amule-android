@@ -75,7 +75,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
-/** Native Android UI experiment. The production WebView remains on the main branch. */
+/** Native Android interface for aMule. */
 public final class MainActivity extends Activity {
     private static final int NOTIFICATION_PERMISSION_REQUEST = 1;
     private static final int EXPORT_CONFIG_REQUEST = 2;
@@ -84,6 +84,7 @@ public final class MainActivity extends Activity {
     private static final int IMPORT_HISTORY_REQUEST = 5;
     private static final long MAX_CONFIG_ARCHIVE_BYTES = 512L * 1024L * 1024L;
     private static final int MAX_RECENT_SEARCHES = 10;
+    private static final String GUEST_MODE = "api_guest_mode";
     private int INK;
     private int MUTED;
     private int BLUE;
@@ -108,10 +109,12 @@ public final class MainActivity extends Activity {
     private LinearLayout navigationBar;
     private LinearLayout pageContent;
     private NativeApiClient api;
+    private boolean guestMode;
     private JSONObject status = new JSONObject();
     private JSONArray downloads = new JSONArray();
     private final Set<String> completedSearchHashes = new HashSet<>();
     private final Set<String> pausedSearchHashes = new HashSet<>();
+    private final Set<String> queuedSearchHashes = new HashSet<>();
     private JSONArray downloadCategories = new JSONArray();
     private JSONArray searchResults = new JSONArray();
     private final Map<Integer, Integer> searchResultLimits = new java.util.concurrent.ConcurrentHashMap<>();
@@ -134,6 +137,7 @@ public final class MainActivity extends Activity {
     private final Map<String, String> sectionFingerprints = new HashMap<>();
     private final Map<String, Integer> sectionRequestVersions = new HashMap<>();
     private int searchRequestVersion;
+    private int connectionGeneration;
     private NativeStrings nativeStrings;
     private long lastGraphRefreshMillis;
     private JSONObject preferences = new JSONObject();
@@ -216,6 +220,8 @@ public final class MainActivity extends Activity {
     private String nativeLanguage = "English";
     private boolean opening;
     private int attempts;
+    private boolean remoteConnectionConfirmed;
+    private boolean switchToLocalOnStartup;
 
     private static final class SearchUiState {
         final Set<String> selectedHashes = new HashSet<>();
@@ -288,6 +294,16 @@ public final class MainActivity extends Activity {
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
         }
         if (handleStopIntent(getIntent())) return;
+        android.content.SharedPreferences runtime = getSharedPreferences(AmuleService.PREFS, MODE_PRIVATE);
+        boolean remoteWasSelected = runtime.getBoolean(AmuleService.REMOTE_ENABLED, false);
+        if (remoteWasSelected) {
+            // Local mode is the app's default on every launch. Keep the remote host and
+            // password saved so the user can opt into remote mode from the menu.
+            runtime.edit().putBoolean(AmuleService.REMOTE_ENABLED, false).apply();
+            switchToLocalOnStartup = true;
+        }
+        // Guest view is only offered while managing a remote core.
+        getSharedPreferences("native_ui", MODE_PRIVATE).edit().putBoolean(GUEST_MODE, false).apply();
         showStarting();
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -308,10 +324,55 @@ public final class MainActivity extends Activity {
     }
 
     private void startCoreService() {
+        android.content.SharedPreferences prefs = getSharedPreferences(AmuleService.PREFS, MODE_PRIVATE);
+        if (switchToLocalOnStartup) {
+            switchToLocalOnStartup = false;
+            Intent restart = new Intent(this, AmuleService.class)
+                    .setAction(AmuleService.ACTION_RESTART_CONFIGURATION);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(restart);
+            else startService(restart);
+            handler.postDelayed(this::checkReady, 400);
+            return;
+        }
+        if (prefs.getBoolean(AmuleService.REMOTE_ENABLED, false) && !remoteConnectionConfirmed) {
+            showRemoteConnectionGate();
+            return;
+        }
         Intent service = new Intent(this, AmuleService.class);
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(service);
         else startService(service);
         handler.postDelayed(this::checkReady, 400);
+    }
+
+    private void showRemoteConnectionGate() {
+        android.content.SharedPreferences prefs = getSharedPreferences(AmuleService.PREFS, MODE_PRIVATE);
+        String host = prefs.getString(AmuleService.REMOTE_HOST, "").trim();
+        int port = prefs.getInt(AmuleService.REMOTE_PORT, 4712);
+        startupMessage.setText("Remote core configured at " + host + ":" + port
+                + ". Review or edit the connection details before connecting.");
+        ViewGroup frame = (ViewGroup) startupMessage.getParent();
+        if (frame.getChildCount() > 1) frame.getChildAt(0).setVisibility(View.GONE);
+        View existing = frame.findViewWithTag("remote_connection_gate_actions");
+        if (existing != null) return;
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setTag("remote_connection_gate_actions");
+        actions.setGravity(Gravity.CENTER);
+        Button connect = button("Connect", true);
+        connect.setOnClickListener(view -> {
+            remoteConnectionConfirmed = true;
+            frame.removeView(actions);
+            startupMessage.setText(tr("Connecting to the remote aMule core…"));
+            startCoreService();
+        });
+        Button edit = button("Edit remote details", false);
+        edit.setOnClickListener(view -> showRemoteConnectionDialog());
+        actions.addView(connect);
+        actions.addView(edit);
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        params.setMargins(dp(12), 0, dp(12), dp(40));
+        frame.addView(actions, params);
     }
 
     @Override
@@ -746,8 +807,23 @@ public final class MainActivity extends Activity {
     private void loginAndOpen(String password) {
         NativeApiClient client = new NativeApiClient();
         try {
-            client.login(password);
+            android.content.SharedPreferences uiPrefs = getSharedPreferences("native_ui", MODE_PRIVATE);
+            guestMode = uiPrefs.getBoolean(GUEST_MODE, false);
+            String loginPassword = guestMode ? RemoteCredentialStore.readGuest(this) : password;
+            if (loginPassword.isEmpty()) throw new IOException("Guest password is not saved. Switch back to administrator access and try again.");
+            client.login(loginPassword);
+            if (guestMode && !"guest".equals(client.get("auth/session").optString("role", ""))) {
+                throw new IOException("The saved password did not open a guest session.");
+            }
             JSONObject nextStatus = client.get("status");
+            boolean remote = getSharedPreferences(AmuleService.PREFS, MODE_PRIVATE)
+                    .getBoolean(AmuleService.REMOTE_ENABLED, false);
+            if (remote) {
+                JSONObject version = client.get("version");
+                if (version.optString("daemon_version", "").isEmpty()) {
+                    throw new IOException(remoteConnectionFailureMessage());
+                }
+            }
             JSONArray nextDownloads = client.get("downloads?status=all&limit=1000000000")
                     .optJSONArray("downloads");
             runOnUiThread(() -> {
@@ -772,9 +848,17 @@ public final class MainActivity extends Activity {
     }
 
     private void showStartupApiError(String detail, boolean apiUnavailable) {
-        startupMessage.setText(tr(apiUnavailable
-                ? "aMule API is unavailable. Your downloads may still be running."
-                : "aMule could not start") + "\n\n" + detail);
+        boolean remote = getSharedPreferences(AmuleService.PREFS, MODE_PRIVATE)
+                .getBoolean(AmuleService.REMOTE_ENABLED, false);
+        String summary = tr(remote
+                ? "Could not connect to the remote aMule core. Check the host details and EC password, then retry."
+                : apiUnavailable
+                    ? "aMule API is unavailable. Your downloads may still be running."
+                    : "aMule could not start");
+        String message = detail == null || detail.isBlank()
+                ? summary
+                : remote ? detail : summary + "\n\n" + detail;
+        startupMessage.setText(message);
         ViewGroup frame = (ViewGroup) startupMessage.getParent();
         if (frame.getChildCount() > 1) frame.getChildAt(0).setVisibility(View.GONE);
         if (frame.findViewWithTag("api_recovery_actions") != null) return;
@@ -785,9 +869,10 @@ public final class MainActivity extends Activity {
         retry.setOnClickListener(view -> {
             opening = false;
             attempts = 0;
+            if (remote) remoteConnectionConfirmed = true;
             startupMessage.setText(tr("Reconnecting to the aMule API…"));
             frame.removeView(actions);
-            if (!getSharedPreferences(AmuleService.PREFS, MODE_PRIVATE)
+            if (remote || !getSharedPreferences(AmuleService.PREFS, MODE_PRIVATE)
                     .getBoolean(AmuleService.READY, false)) {
                 Intent service = new Intent(this, AmuleService.class).setAction(AmuleService.ACTION_RESTART_API);
                 if (Build.VERSION.SDK_INT >= 26) startForegroundService(service);
@@ -795,10 +880,15 @@ public final class MainActivity extends Activity {
             }
             handler.post(this::checkReady);
         });
-        Button restart = button("Restart API", true);
+        Button restart = button(remote ? "Edit remote details" : "Restart API", true);
         restart.setOnClickListener(view -> {
             opening = false;
             attempts = 0;
+            if (remote) {
+                frame.removeView(actions);
+                showRemoteConnectionDialog();
+                return;
+            }
             startupMessage.setText(tr("Restarting the aMule API…"));
             frame.removeView(actions);
             Intent service = new Intent(this, AmuleService.class).setAction(AmuleService.ACTION_RESTART_API);
@@ -812,6 +902,14 @@ public final class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
         params.setMargins(dp(12), 0, dp(12), dp(40));
         frame.addView(actions, params);
+    }
+
+    private String remoteConnectionFailureMessage() {
+        android.content.SharedPreferences prefs = getSharedPreferences(AmuleService.PREFS, MODE_PRIVATE);
+        String host = prefs.getString(AmuleService.REMOTE_HOST, "").trim();
+        int port = prefs.getInt(AmuleService.REMOTE_PORT, 4712);
+        return "The local API started, but could not connect to the remote aMule core at " + host + ":" + port
+                + ". Check the host and EC port, password, encryption support, and network reachability, then retry.";
     }
 
     private void recoverApiConnection(boolean restart) {
@@ -835,8 +933,18 @@ public final class MainActivity extends Activity {
                         continue;
                     }
                     NativeApiClient client = new NativeApiClient();
-                    client.login(prefs.getString(AmuleService.ADMIN_PASSWORD, ""));
+                    boolean guest = getSharedPreferences("native_ui", MODE_PRIVATE).getBoolean(GUEST_MODE, false);
+                    String password = guest ? RemoteCredentialStore.readGuest(this)
+                            : prefs.getString(AmuleService.ADMIN_PASSWORD, "");
+                    client.login(password);
+                    if (guest && !"guest".equals(client.get("auth/session").optString("role", ""))) {
+                        throw new IOException("The saved password did not open a guest session.");
+                    }
                     JSONObject nextStatus = client.get("status");
+                    if (prefs.getBoolean(AmuleService.REMOTE_ENABLED, false)
+                            && client.get("version").optString("daemon_version", "").isEmpty()) {
+                        throw new IOException(remoteConnectionFailureMessage());
+                    }
                     JSONArray nextDownloads = client.get("downloads?status=all&limit=1000000000")
                             .optJSONArray("downloads");
                     handler.post(() -> {
@@ -903,6 +1011,23 @@ public final class MainActivity extends Activity {
             });
             return;
         }
+        if (name.equals("shared_removed")) {
+            String removedHash = payload == null ? "" : payload.optString("hash", "");
+            if (!removedHash.isEmpty()) {
+                handler.post(() -> {
+                    JSONArray retained = new JSONArray();
+                    for (int i = 0; i < sharedFiles.length(); i++) {
+                        JSONObject file = sharedFiles.optJSONObject(i);
+                        if (file != null && !removedHash.equalsIgnoreCase(file.optString("hash", ""))) {
+                            retained.put(file);
+                        }
+                    }
+                    sharedFiles = retained;
+                    selectedSharedHashes.remove(removedHash);
+                    if (selectedPage.equals("Shared")) renderLivePage();
+                });
+            }
+        }
         String page = null;
         if (name.startsWith("download_") || name.equals("comments_updated")) page = "Downloads";
         else if (name.startsWith("shared_")) page = "Shared";
@@ -932,13 +1057,20 @@ public final class MainActivity extends Activity {
 
     private void refreshSnapshot() {
         if (api == null || !refreshing.compareAndSet(false, true)) return;
+        NativeApiClient requestApi = api;
+        int requestGeneration = connectionGeneration;
         new Thread(() -> {
             JSONObject nextStatus = status;
             JSONArray nextDownloads = downloads;
             String error = null;
             try {
-                nextStatus = api.get("status");
-                JSONArray rows = api.get("downloads?status=all&limit=1000000000").optJSONArray("downloads");
+                nextStatus = requestApi.get("status");
+                if (getSharedPreferences(AmuleService.PREFS, MODE_PRIVATE)
+                        .getBoolean(AmuleService.REMOTE_ENABLED, false)
+                        && requestApi.get("version").optString("daemon_version", "").isEmpty()) {
+                    throw new IOException("The remote aMule core is not connected. Check the network, then retry or restart the API connection.");
+                }
+                JSONArray rows = requestApi.get("downloads?status=all&limit=1000000000").optJSONArray("downloads");
                 if (rows != null) nextDownloads = rows;
             } catch (IOException | JSONException failure) {
                 error = failure.getMessage();
@@ -947,6 +1079,7 @@ public final class MainActivity extends Activity {
                 JSONArray resultDownloads = nextDownloads;
                 String resultError = error;
                 handler.post(() -> {
+                    if (requestGeneration != connectionGeneration) return;
                     boolean downloadsChanged = !downloads.toString().equals(resultDownloads.toString());
                     boolean networkChanged = !status.toString().equals(resultStatus.toString());
                     boolean searchOptionsChanged = status.optBoolean("search_all_supported")
@@ -969,6 +1102,8 @@ public final class MainActivity extends Activity {
     private void refreshSectionData() {
         if (api == null) return;
         final String page = selectedPage;
+        NativeApiClient requestApi = api;
+        int requestGeneration = connectionGeneration;
         final int requestVersion = sectionRequestVersions.getOrDefault(page, 0) + 1;
         sectionRequestVersions.put(page, requestVersion);
         if (page.equals("Statistics") || page.equals("Networks")) refreshGraphData(page);
@@ -985,10 +1120,10 @@ public final class MainActivity extends Activity {
         else return;
         new Thread(() -> {
             try {
-                JSONObject result = api.get(endpoint);
-                JSONArray friendResult = page.equals("Messages") ? api.get("friends").optJSONArray("friends") : null;
+                JSONObject result = requestApi.get(endpoint);
+                JSONArray friendResult = page.equals("Messages") ? requestApi.get("friends").optJSONArray("friends") : null;
                 handler.post(() -> {
-                    if (!page.equals(selectedPage)
+                    if (requestGeneration != connectionGeneration || !page.equals(selectedPage)
                             || requestVersion != sectionRequestVersions.getOrDefault(page, 0)) return;
                     String fingerprintKey = page + ":" + endpoint;
                     String fingerprint = result.toString() + (friendResult == null ? "" : friendResult.toString());
@@ -1018,6 +1153,7 @@ public final class MainActivity extends Activity {
                 });
             } catch (Exception failure) {
                 handler.post(() -> {
+                    if (requestGeneration != connectionGeneration) return;
                     lastApiError = failure.getMessage();
                     if (page.equals("Preferences")) preferencesError = failure.getMessage();
                     if (page.equals(selectedPage)) {
@@ -1032,9 +1168,11 @@ public final class MainActivity extends Activity {
     private void refreshSearch() {
         if (api == null) return;
         final int requestVersion = ++searchRequestVersion;
+        NativeApiClient requestApi = api;
+        int requestGeneration = connectionGeneration;
         new Thread(() -> {
             try {
-                JSONArray listed = api.get("search").optJSONArray("searches");
+                JSONArray listed = requestApi.get("search").optJSONArray("searches");
                 if (listed == null) listed = new JSONArray();
                 int selectedId = activeSearchId;
                 JSONObject selected = null;
@@ -1071,13 +1209,13 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 int resultLimit = searchResultLimits.getOrDefault(selectedId, 100);
-                JSONObject response = api.get("search/" + selectedId + "/results?limit=" + resultLimit);
+                JSONObject response = requestApi.get("search/" + selectedId + "/results?limit=" + resultLimit);
                 JSONArray rows = response.optJSONArray("results");
                 int totalResults = response.optInt("total", rows == null ? 0 : rows.length());
                 boolean requestedLimitReached = rows != null && rows.length() >= Math.min(resultLimit, totalResults);
                 JSONArray downloadRows = null;
                 try {
-                    downloadRows = api.get("downloads?status=all&limit=1000000000")
+                    downloadRows = requestApi.get("downloads?status=all&limit=1000000000")
                             .optJSONArray("downloads");
                 } catch (Exception ignored) {
                     // Search results still load if the optional download-state lookup fails.
@@ -1090,30 +1228,36 @@ public final class MainActivity extends Activity {
                 int id = selectedId;
                 int chosenId = selectedId;
                 handler.post(() -> {
-                    if (requestVersion != searchRequestVersion) return;
+                    if (requestGeneration != connectionGeneration || requestVersion != searchRequestVersion) return;
                     if (requestedLimitReached && resultLimit >= searchResultLimits.getOrDefault(chosenId, 100))
                         searchLoadingMore = false;
                     boolean downloadStateChanged = false;
                     if (downloadStateRows != null) {
                         Set<String> nextCompletedHashes = new HashSet<>();
                         Set<String> nextPausedHashes = new HashSet<>();
+                        Set<String> nextQueuedHashes = new HashSet<>();
                         for (int i = 0; i < downloadStateRows.length(); i++) {
                             JSONObject download = downloadStateRows.optJSONObject(i);
                             if (download != null) {
                                 String hash = download.optString("hash", "");
-                                if (!hash.isEmpty() && download.optString("status", "").equals("completed")) {
+                                String downloadStatus = download.optString("status", "");
+                                if (!hash.isEmpty() && downloadStatus.equals("completed")) {
                                     nextCompletedHashes.add(hash);
-                                } else if (!hash.isEmpty() && download.optString("status", "").equals("paused")) {
+                                } else if (!hash.isEmpty() && downloadStatus.equals("paused")) {
                                     nextPausedHashes.add(hash);
                                 }
+                                if (!hash.isEmpty() && !downloadStatus.equals("completed")) nextQueuedHashes.add(hash);
                             }
                         }
                         downloadStateChanged = !completedSearchHashes.equals(nextCompletedHashes)
-                                || !pausedSearchHashes.equals(nextPausedHashes);
+                                || !pausedSearchHashes.equals(nextPausedHashes)
+                                || !queuedSearchHashes.equals(nextQueuedHashes);
                         completedSearchHashes.clear();
                         completedSearchHashes.addAll(nextCompletedHashes);
                         pausedSearchHashes.clear();
                         pausedSearchHashes.addAll(nextPausedHashes);
+                        queuedSearchHashes.clear();
+                        queuedSearchHashes.addAll(nextQueuedHashes);
                     }
                     boolean tabsChanged = !openSearches.toString().equals(visibleSearches.toString());
                     boolean sameTabs = sameSearchTabs(openSearches, visibleSearches);
@@ -1154,6 +1298,7 @@ public final class MainActivity extends Activity {
             } catch (Exception failure) {
                 lastApiError = failure.getMessage();
                 handler.post(() -> {
+                    if (requestGeneration != connectionGeneration) return;
                     searchLoadingMore = false;
                     updateSearchLoadMoreFooter();
                     updateFooter(lastApiError);
@@ -1477,6 +1622,36 @@ public final class MainActivity extends Activity {
 
         root.addView(toolbar);
 
+        if (guestMode) {
+            TextView guestNotice = new TextView(this);
+            guestNotice.setText(tr("Guest view · read-only") + "  ·  " + tr("Tap the menu to switch account"));
+            guestNotice.setTextSize(12);
+            guestNotice.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            guestNotice.setTextColor(darkMode ? Color.rgb(223, 229, 238) : Color.rgb(57, 71, 88));
+            guestNotice.setPadding(dp(14), dp(7), dp(14), dp(7));
+            guestNotice.setBackgroundColor(darkMode ? Color.rgb(47, 55, 67) : Color.rgb(229, 236, 244));
+            root.addView(guestNotice, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        if (isRemoteCore()) {
+            android.content.SharedPreferences runtime = getSharedPreferences(AmuleService.PREFS, MODE_PRIVATE);
+            String host = runtime.getString(AmuleService.REMOTE_HOST, "").trim();
+            int port = runtime.getInt(AmuleService.REMOTE_PORT, 4712);
+            TextView remoteMode = new TextView(this);
+            remoteMode.setText(tr("Remote core") + "  ·  " + host + ":" + port);
+            remoteMode.setTextSize(12);
+            remoteMode.setTextColor(Color.rgb(190, 225, 255));
+            remoteMode.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            remoteMode.setSingleLine(true);
+            remoteMode.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            remoteMode.setPadding(dp(14), dp(5), dp(14), dp(5));
+            remoteMode.setBackgroundColor(Color.rgb(24, 48, 68));
+            remoteMode.setContentDescription(tr("Remote core") + " " + host + ", " + tr("EC port") + " " + port);
+            root.addView(remoteMode, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
         ScrollView scroll = new ScrollView(this);
         pageScroll = scroll;
         pageContent = new LinearLayout(this);
@@ -1559,34 +1734,95 @@ public final class MainActivity extends Activity {
     private void showNavigation(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
         String[] pages = {"Networks", "Search", "Downloads", "Shared", "Clients",
-                "Messages", "Statistics", "Preferences", "About", "Full Web UI"};
+                "Messages", "Statistics", "Preferences", "About"};
         for (int i = 0; i < pages.length; i++) menu.getMenu().add(0, i, i, tr(pages[i]));
+        if (!guestMode || isRemoteCore()) {
+            menu.getMenu().add(1, 101, 101, tr(isRemoteCore()
+                    ? "Switch to local phone" : "Connect to remote host…"));
+        }
+        if (isRemoteCore()) {
+            menu.getMenu().add(1, 100, 100,
+                    tr(guestMode ? "Switch to administrator access" : "Switch to guest view (read-only)"));
+        }
         menu.setOnMenuItemClickListener(item -> {
-            String page = pages[item.getItemId()];
-            if (page.equals("Full Web UI")) {
-                startActivity(new Intent(this, WebUiActivity.class));
+            if (item.getItemId() == 100) { switchApiRole(); return true; }
+            if (item.getItemId() == 101) {
+                if (isRemoteCore()) confirmSwitchToLocalCore();
+                else showRemoteConnectionDialog(true);
                 return true;
             }
+            String page = pages[item.getItemId()];
             selectPage(page);
             return true;
         });
         menu.show();
     }
 
+    private void confirmSwitchToLocalCore() {
+        new AlertDialog.Builder(this)
+                .setTitle(tr("Switch to local phone?"))
+                .setNegativeButton(tr("Cancel"), null)
+                .setPositiveButton(tr("Switch to local phone"), (dialog, which) ->
+                        applyConnectionTarget(false,
+                                getSharedPreferences(AmuleService.PREFS, MODE_PRIVATE)
+                                        .getString(AmuleService.REMOTE_HOST, ""),
+                                getSharedPreferences(AmuleService.PREFS, MODE_PRIVATE)
+                                        .getInt(AmuleService.REMOTE_PORT, 4712)))
+                .show();
+    }
+
     private void showMoreMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
-        String[] pages = {"Clients", "Messages", "Statistics", "Preferences", "About", "Full Web UI"};
+        String[] pages = {"Clients", "Messages", "Statistics", "Preferences", "About"};
         for (int i = 0; i < pages.length; i++) menu.getMenu().add(0, i, i, tr(pages[i]));
+        if (isRemoteCore()) {
+            menu.getMenu().add(1, 100, 100,
+                    tr(guestMode ? "Switch to administrator access" : "Switch to guest view (read-only)"));
+        }
         menu.setOnMenuItemClickListener(item -> {
+            if (item.getItemId() == 100) { switchApiRole(); return true; }
             String page = pages[item.getItemId()];
-            if (page.equals("Full Web UI")) {
-                startActivity(new Intent(this, WebUiActivity.class));
-                return true;
-            }
             selectPage(page);
             return true;
         });
         menu.show();
+    }
+
+    private void switchApiRole() {
+        android.content.SharedPreferences uiPrefs = getSharedPreferences("native_ui", MODE_PRIVATE);
+        if (guestMode) {
+            uiPrefs.edit().putBoolean(GUEST_MODE, false).apply();
+            recreate();
+            return;
+        }
+        EditText password = new EditText(this);
+        password.setSingleLine(true);
+        password.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        password.setHint(tr("Guest password"));
+        LinearLayout form = new LinearLayout(this);
+        form.setPadding(dp(22), dp(4), dp(22), 0);
+        form.addView(password, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54)));
+        new AlertDialog.Builder(this).setTitle(tr("Switch to guest view"))
+                .setMessage(tr("Enter the guest password configured for this local aMule API. Guest access is read-only."))
+                .setView(form).setNegativeButton(tr("Cancel"), null)
+                .setPositiveButton(tr("Connect"), (dialog, which) -> {
+                    String secret = password.getText().toString();
+                    if (secret.isEmpty()) { nativeToast("Enter the guest password", Toast.LENGTH_LONG).show(); return; }
+                    new Thread(() -> {
+                        try {
+                            NativeApiClient check = new NativeApiClient();
+                            check.login(secret);
+                            if (!"guest".equals(check.get("auth/session").optString("role", ""))) {
+                                throw new IOException("That password opened an administrator session, not a guest session.");
+                            }
+                            RemoteCredentialStore.saveGuest(this, secret);
+                            uiPrefs.edit().putBoolean(GUEST_MODE, true).apply();
+                            runOnUiThread(this::recreate);
+                        } catch (Exception error) {
+                            runOnUiThread(() -> nativeToast("Could not switch to guest view: " + error.getMessage(), Toast.LENGTH_LONG).show());
+                        }
+                    }, "aMule-guest-login").start();
+                }).show();
     }
 
     private void selectPage(String page) {
@@ -2164,9 +2400,10 @@ public final class MainActivity extends Activity {
         binding.toggle.setVisibility(isCompleted ? View.GONE : View.VISIBLE);
         binding.toggle.setOnClickListener(view -> mutate("PATCH", "downloads/" + hash,
                 json("action", canResume ? "resume" : "pause"), "Download updated"));
-        binding.remove.setText(tr(isCompleted ? "Delete" : "Cancel"));
+        binding.remove.setText(tr(isCompleted ? (isRemoteCore() ? "On host" : "Delete") : "Cancel"));
         binding.remove.setOnClickListener(view -> {
-            if (isCompleted) confirmDeleteCompletedDownload(download);
+            if (isCompleted && isRemoteCore()) explainRemoteCompletedFile(download);
+            else if (isCompleted) confirmDeleteCompletedDownload(download);
             else new AlertDialog.Builder(this).setTitle(tr("Cancel download?"))
                     .setMessage(name)
                     .setNegativeButton(tr("Keep"), null)
@@ -2224,9 +2461,10 @@ public final class MainActivity extends Activity {
         toggle.setOnClickListener(view -> mutate("PATCH", "downloads/" + download.optString("hash"),
                 json("action", canResume ? "resume" : "pause"), "Download updated"));
         actions.addView(toggle, new LinearLayout.LayoutParams(0, dp(42), 1));
-        Button remove = button(isCompleted ? "Delete" : "Cancel", false);
+        Button remove = button(isCompleted ? (isRemoteCore() ? "On host" : "Delete") : "Cancel", false);
         remove.setOnClickListener(view -> {
-            if (isCompleted) confirmDeleteCompletedDownload(download);
+            if (isCompleted && isRemoteCore()) explainRemoteCompletedFile(download);
+            else if (isCompleted) confirmDeleteCompletedDownload(download);
             else new AlertDialog.Builder(this).setTitle(tr("Cancel download?"))
                     .setMessage(download.optString("name"))
                     .setNegativeButton(tr("Keep"), null)
@@ -2590,6 +2828,54 @@ public final class MainActivity extends Activity {
         }, "aMule-native-action").start();
     }
 
+    private boolean isRemoteCore() {
+        return getSharedPreferences(AmuleService.PREFS, MODE_PRIVATE)
+                .getBoolean(AmuleService.REMOTE_ENABLED, false);
+    }
+
+    private void reloadSharedFiles() {
+        new Thread(() -> {
+            try {
+                api.post("shared_reload", new JSONObject());
+                handler.post(() -> {
+                    nativeToast("Shared-file scan started", Toast.LENGTH_SHORT).show();
+                    // Fetch the current snapshot soon; later scan changes arrive through shared_added/removed events.
+                    handler.postDelayed(this::fetchSharedFiles, 1500);
+                });
+            } catch (Exception failure) {
+                handler.post(() -> nativeToast("Could not start shared-file scan: " + failure.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        }, "aMule-shared-reload").start();
+    }
+
+    private void fetchSharedFiles() {
+        if (api == null) return;
+        NativeApiClient requestApi = api;
+        int requestGeneration = connectionGeneration;
+        new Thread(() -> {
+            try {
+                JSONObject result = requestApi.get("shared");
+                JSONArray next = result.optJSONArray("shared");
+                if (next == null) next = new JSONArray();
+                JSONArray snapshot = next;
+                handler.post(() -> {
+                    if (requestGeneration != connectionGeneration) return;
+                    String fingerprintKey = "Shared:shared";
+                    boolean changed = !snapshot.toString().equals(sectionFingerprints.put(fingerprintKey, snapshot.toString()));
+                    sharedFiles = snapshot;
+                    selectedSharedHashes.retainAll(downloadHashes(sharedFiles));
+                    if (changed && selectedPage.equals("Shared")) renderLivePage();
+                });
+            } catch (Exception failure) {
+                handler.post(() -> {
+                    if (requestGeneration != connectionGeneration) return;
+                    lastApiError = failure.getMessage();
+                    if (selectedPage.equals("Shared")) updateFooter(lastApiError);
+                });
+            }
+        }, "aMule-shared-refresh").start();
+    }
+
     private static JSONObject json(String key, Object value) {
         JSONObject object = new JSONObject();
         try { object.put(key, value); } catch (JSONException ignored) { }
@@ -2918,7 +3204,8 @@ public final class MainActivity extends Activity {
         boolean availableLocally = result.optBoolean("available_locally");
         boolean currentlyShared = result.optBoolean("currently_shared");
         boolean previouslyCanceled = resultStatus.equals("canceled");
-        boolean alreadyQueued = resultStatus.equals("queued") || resultStatus.equals("queued_canceled");
+        boolean alreadyQueued = (resultStatus.equals("queued") || resultStatus.equals("queued_canceled"))
+                && queuedSearchHashes.contains(hash);
         boolean isPaused = pausedSearchHashes.contains(hash);
         String historyLabel = currentlyCompleted ? tr("Downloaded")
                 : availableLocally ? (currentlyShared ? tr("Shared now") : tr("Available locally"))
@@ -3437,7 +3724,7 @@ public final class MainActivity extends Activity {
             @Override public void onNothingSelected(android.widget.AdapterView<?> p) { }
         }); toolbar.addView(sharedOrder, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
         Button reload = button("Reload shared files", true);
-        reload.setOnClickListener(view -> mutate("POST", "shared_reload", new JSONObject(), "Shared file scan started"));
+        reload.setOnClickListener(view -> reloadSharedFiles());
         toolbar.addView(reload, marginParams(0, 8, 0, 0));
         Button refreshMedia = button("Refresh all media metadata", false);
         refreshMedia.setOnClickListener(view -> new AlertDialog.Builder(this).setTitle(tr("Refresh media metadata?"))
@@ -3533,7 +3820,9 @@ public final class MainActivity extends Activity {
                     .setTitle(displayValue(detail, "name", "Shared file")).setMessage(text.toString())
                     .setNeutralButton(tr("Edit comment/rating"), (d, w) -> showSharedCommentDialog(detail))
                     .setPositiveButton(tr("Close"), null);
-                if (isAppCompletedDownload(detail)) {
+                if (isRemoteCore()) {
+                    dialog.setNegativeButton(tr("Host file"), (d, w) -> explainRemoteCompletedFile(detail));
+                } else if (isAppCompletedDownload(detail)) {
                     dialog.setNegativeButton(tr("Delete file"), (d, w) -> confirmDeleteCompletedSharedFile(detail));
                 }
                 dialog.show();
@@ -3547,7 +3836,59 @@ public final class MainActivity extends Activity {
         return directory.endsWith("/aMule/Complete") || directory.endsWith("/aMule/Complete/");
     }
 
+    private void explainRemoteCompletedFile(JSONObject file) {
+        String hash = file.optString("hash", "");
+        String name = file.optString("name", "");
+        String location = file.optString("directory", "");
+        String message = "This file is stored on the remote aMule host"
+                + (location.isEmpty() ? "." : " at:\n" + location)
+                + "\n\nThe app cannot delete files from the host through the current API. Delete it using the host's file manager or operating system."
+                + "\n\nClearing aMule's completed-download entry only removes the queue entry; it does not delete the file.";
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+                .setTitle(tr("File on remote host"))
+                .setMessage(message + (name.isEmpty() ? "" : "\n\n" + name))
+                .setPositiveButton(tr("Close"), null);
+        if (!hash.isEmpty() && isCompletedDownloadHash(hash)) {
+            dialog.setNegativeButton(tr("Clear queue entry only"), (d, w) -> confirmClearRemoteCompletedEntry(hash, name));
+        }
+        dialog.show();
+    }
+
+    private boolean isCompletedDownloadHash(String hash) {
+        for (int i = 0; i < downloads.length(); i++) {
+            JSONObject download = downloads.optJSONObject(i);
+            if (download != null && hash.equalsIgnoreCase(download.optString("hash", ""))
+                    && download.optString("status", "").equals("completed")) return true;
+        }
+        return false;
+    }
+
+    private void confirmClearRemoteCompletedEntry(String hash, String name) {
+        new AlertDialog.Builder(this)
+                .setTitle(tr("Clear completed entry?"))
+                .setMessage(tr("This removes the completed item from aMule's download list. The file itself remains on the remote host.")
+                        + (name.isEmpty() ? "" : "\n\n" + name))
+                .setNegativeButton(tr("Cancel"), null)
+                .setPositiveButton(tr("Clear entry"), (d, w) -> new Thread(() -> {
+                    try {
+                        api.post("downloads_clear_completed", new JSONObject().put("hash", hash));
+                        handler.post(() -> {
+                            nativeToast("Completed download entry cleared; host file was kept", Toast.LENGTH_SHORT).show();
+                            refreshSnapshot();
+                            handler.postDelayed(this::fetchSharedFiles, 500);
+                        });
+                    } catch (Exception failure) {
+                        handler.post(() -> nativeToast("Could not clear completed entry: " + failure.getMessage(), Toast.LENGTH_LONG).show());
+                    }
+                }, "aMule-clear-remote-completed-entry").start())
+                .show();
+    }
+
     private void confirmDeleteCompletedSharedFile(JSONObject file) {
+        if (isRemoteCore()) {
+            explainRemoteCompletedFile(file);
+            return;
+        }
         String name = file.optString("name", "");
         new AlertDialog.Builder(this).setTitle(tr("Delete completed file?"))
                 .setMessage(tr("This permanently deletes the file from Downloads/aMule/Complete and removes it from Shared. This cannot be undone.") + "\n\n" + name)
@@ -3854,7 +4195,16 @@ public final class MainActivity extends Activity {
                     }, "aMule-native-chat-poll").start();
                 };
                 dialog.setOnDismissListener(ignored -> handler.removeCallbacks(chatPoll[0]));
-                dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                dialog.setOnShowListener(ignored -> {
+                    Button sendButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+                    if (guestMode) {
+                        draft.setEnabled(false);
+                        draft.setHint(tr("Messaging is not available in guest mode"));
+                        sendButton.setAlpha(0.55f);
+                        sendButton.setOnClickListener(v -> nativeToast("Not available in guest mode", Toast.LENGTH_SHORT).show());
+                        return;
+                    }
+                    sendButton.setOnClickListener(v -> {
                     String text = draft.getText().toString().trim(); if (text.isEmpty()) return;
                     new Thread(() -> {
                         try {
@@ -3864,7 +4214,8 @@ public final class MainActivity extends Activity {
                             handler.post(() -> nativeToast( "Message could not be sent: " + failure.getMessage(), Toast.LENGTH_LONG).show());
                         }
                     }, "aMule-native-chat-send").start();
-                }));
+                    });
+                });
                 dialog.show();
                 handler.post(chatPoll[0]);
             });
@@ -3981,13 +4332,17 @@ public final class MainActivity extends Activity {
         lastGraphRefreshMillis = now;
         String[] names = page.equals("Networks") ? new String[] {"kad_nodes"}
                 : new String[] {"download_speed", "upload_speed", "connections", "kad_nodes"};
+        if (api == null) return;
+        NativeApiClient requestApi = api;
+        int requestGeneration = connectionGeneration;
         new Thread(() -> {
             Map<String, JSONObject> updates = new HashMap<>();
             for (String name : names) {
-                try { updates.put(name, api.get("stats/graphs/" + name + "?width=240&interval_seconds=" + graphIntervalSeconds())); }
+                try { updates.put(name, requestApi.get("stats/graphs/" + name + "?width=240&interval_seconds=" + graphIntervalSeconds())); }
                 catch (Exception ignored) { }
             }
             handler.post(() -> {
+                if (requestGeneration != connectionGeneration) return;
                 boolean changed = false;
                 for (Map.Entry<String, JSONObject> entry : updates.entrySet()) {
                     JSONObject previous = graphData.get(entry.getKey());
@@ -4043,7 +4398,10 @@ public final class MainActivity extends Activity {
         switch (preferencesTab) {
             case "Appearance": addNativeAppearancePanel(); break;
             case "General": addPreferenceCategory("general", "General"); break;
-            case "Connection": addPreferenceCategory("connection", "Connection"); break;
+            case "Connection":
+                addRemoteConnectionPanel();
+                addPreferenceCategory("connection", "Connection");
+                break;
             case "Directories":
                 addPreferenceCategory("directories", "Directories");
                 Button shareDirs = button("Manage shared directories", false);
@@ -4098,6 +4456,236 @@ public final class MainActivity extends Activity {
         pageContent.addView(group, marginParams(0, 0, 0, 10));
     }
 
+    private void addRemoteConnectionPanel() {
+        android.content.SharedPreferences runtime = getSharedPreferences(AmuleService.PREFS, MODE_PRIVATE);
+        boolean remote = runtime.getBoolean(AmuleService.REMOTE_ENABLED, false);
+        LinearLayout group = card();
+        TextView heading = bodyText("aMule connection mode");
+        heading.setTextColor(INK);
+        heading.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        group.addView(heading);
+        String description = remote
+                ? "Remote core · " + runtime.getString(AmuleService.REMOTE_HOST, "") + ":"
+                        + runtime.getInt(AmuleService.REMOTE_PORT, 4712)
+                        + " · encrypted EC connection"
+                : "Standalone · aMule core runs on this phone";
+        group.addView(bodyText(description));
+        Button configure = button("Configure connection mode", false);
+        configure.setOnClickListener(view -> showRemoteConnectionDialog());
+        group.addView(configure, marginParams(0, 8, 0, 0));
+        pageContent.addView(group, marginParams(0, 0, 0, 10));
+    }
+
+    private void showRemoteConnectionDialog() {
+        showRemoteConnectionDialog(false);
+    }
+
+    private void showRemoteConnectionDialog(boolean connectRemoteByDefault) {
+        android.content.SharedPreferences runtime = getSharedPreferences(AmuleService.PREFS, MODE_PRIVATE);
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(20), dp(8), dp(20), 0);
+        CheckBox remoteEnabled = new CheckBox(this);
+        remoteEnabled.setText("Connect to a remote aMule core");
+        remoteEnabled.setTextColor(INK);
+        remoteEnabled.setChecked(connectRemoteByDefault
+                || runtime.getBoolean(AmuleService.REMOTE_ENABLED, false));
+        form.addView(remoteEnabled);
+        EditText host = new EditText(this);
+        host.setSingleLine(true);
+        host.setHint("Host name or IP address");
+        host.setText(runtime.getString(AmuleService.REMOTE_HOST, ""));
+        form.addView(host);
+        EditText port = new EditText(this);
+        port.setSingleLine(true);
+        port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        port.setHint("EC port (default 4712)");
+        port.setText(String.valueOf(runtime.getInt(AmuleService.REMOTE_PORT, 4712)));
+        form.addView(port);
+        EditText password = new EditText(this);
+        password.setSingleLine(true);
+        password.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        password.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        password.setHint(tr("Remote EC password"));
+        try {
+            password.setText(RemoteCredentialStore.read(this));
+        } catch (Exception ignored) {
+            // Leave the field empty if the saved credential cannot be read.
+        }
+        password.setOnEditorActionListener((view, actionId, event) -> {
+            if (actionId != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) return false;
+            android.view.inputmethod.InputMethodManager inputMethod =
+                    (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (inputMethod != null) inputMethod.hideSoftInputFromWindow(password.getWindowToken(), 0);
+            password.clearFocus();
+            return true;
+        });
+        LinearLayout passwordRow = new LinearLayout(this);
+        passwordRow.setOrientation(LinearLayout.HORIZONTAL);
+        passwordRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        passwordRow.addView(password, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        TextView revealPassword = new TextView(this);
+        revealPassword.setText(tr("Show"));
+        revealPassword.setTextSize(14);
+        revealPassword.setTextColor(MUTED);
+        revealPassword.setGravity(android.view.Gravity.CENTER);
+        revealPassword.setPadding(dp(12), dp(12), dp(4), dp(12));
+        revealPassword.setContentDescription(tr("Hold to show password"));
+        revealPassword.setOnTouchListener((view, event) -> {
+            switch (event.getAction()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    password.setTransformationMethod(
+                            android.text.method.HideReturnsTransformationMethod.getInstance());
+                    password.setSelection(password.getText().length());
+                    view.setPressed(true);
+                    return true;
+                case android.view.MotionEvent.ACTION_UP:
+                case android.view.MotionEvent.ACTION_CANCEL:
+                    password.setTransformationMethod(
+                            android.text.method.PasswordTransformationMethod.getInstance());
+                    password.setSelection(password.getText().length());
+                    view.setPressed(false);
+                    return true;
+                default:
+                    return true;
+            }
+        });
+        passwordRow.addView(revealPassword, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        form.addView(passwordRow);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Connection mode")
+                .setView(form)
+                .setNegativeButton(tr("Cancel"), null)
+                .setPositiveButton("Save and test connection", null)
+                .create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(button -> {
+                    boolean useRemote = remoteEnabled.isChecked();
+                    String remoteHost = host.getText().toString().trim();
+                    int remotePort;
+                    try {
+                        remotePort = Integer.parseInt(port.getText().toString().trim());
+                    } catch (NumberFormatException invalidPort) {
+                        port.setError("Enter a port from 1 to 65535");
+                        return;
+                    }
+                    if (remotePort < 1 || remotePort > 65535) {
+                        port.setError("Enter a port from 1 to 65535");
+                        return;
+                    }
+                    if (useRemote && (remoteHost.isEmpty() || remoteHost.contains("\n")
+                            || remoteHost.contains("\r"))) {
+                        host.setError("Enter a valid host name or IP address");
+                        return;
+                    }
+                    String enteredPassword = password.getText().toString();
+                    try {
+                        if (useRemote && !enteredPassword.isEmpty()) {
+                            RemoteCredentialStore.save(this, enteredPassword);
+                        }
+                        if (useRemote && enteredPassword.isEmpty()
+                                && RemoteCredentialStore.read(this).isEmpty()) {
+                            password.setError("Enter the remote EC password");
+                            return;
+                        }
+                    } catch (Exception secretError) {
+                        password.setError("Could not securely save the EC password");
+                        return;
+                    }
+                    dialog.dismiss();
+                    applyConnectionTarget(useRemote, remoteHost, remotePort);
+                }));
+        dialog.show();
+    }
+
+    private void applyConnectionTarget(boolean useRemote, String remoteHost, int remotePort) {
+        android.content.SharedPreferences runtime = getSharedPreferences(AmuleService.PREFS, MODE_PRIVATE);
+        resetCoreViewStateForConnectionChange();
+        if (!useRemote) {
+            guestMode = false;
+            getSharedPreferences("native_ui", MODE_PRIVATE).edit().putBoolean(GUEST_MODE, false).apply();
+        }
+        runtime.edit().putBoolean(AmuleService.REMOTE_ENABLED, useRemote)
+                .putString(AmuleService.REMOTE_HOST, remoteHost)
+                .putInt(AmuleService.REMOTE_PORT, remotePort).apply();
+        remoteConnectionConfirmed = useRemote;
+        if (api != null) api.closeEventStream();
+        eventStreamRunning.set(false);
+        handler.removeCallbacks(poll);
+        api = null;
+        opening = false;
+        attempts = 0;
+        showStarting();
+        Intent restart = new Intent(this, AmuleService.class)
+                .setAction(AmuleService.ACTION_RESTART_CONFIGURATION);
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(restart);
+        else startService(restart);
+        handler.postDelayed(this::checkReady, 400);
+    }
+
+    private void resetCoreViewStateForConnectionChange() {
+        connectionGeneration++;
+        searchRequestVersion++;
+        for (String page : new String[] {"Downloads", "Shared", "Clients", "Messages", "Networks", "Statistics", "Preferences"}) {
+            sectionRequestVersions.put(page, sectionRequestVersions.getOrDefault(page, 0) + 1);
+        }
+        refreshing.set(false);
+        eventStreamLive = false;
+        lastEventId = "";
+        handler.removeCallbacks(liveRefresh);
+        synchronized (livePagesPending) {
+            livePagesPending.clear();
+            liveDownloadsPending = false;
+        }
+
+        status = new JSONObject();
+        downloads = new JSONArray();
+        downloadCategories = new JSONArray();
+        sharedFiles = new JSONArray();
+        clients = new JSONArray();
+        knownClients = new JSONArray();
+        chats = new JSONArray();
+        friends = new JSONArray();
+        servers = new JSONArray();
+        statNodes = new JSONArray();
+        graphData.clear();
+        sectionFingerprints.clear();
+        clientsTotal = 0;
+        knownClientsTotal = 0;
+        serversTotal = 0;
+        lastGraphRefreshMillis = 0;
+        preferences = new JSONObject();
+        preferencesLoaded = false;
+        preferencesError = null;
+
+        openSearches = new JSONArray();
+        searchResults = new JSONArray();
+        searchResultsTotal = 0;
+        searchResultsLoaded = false;
+        searchLoadingMore = false;
+        activeSearchId = 0;
+        activeSearchQuery = "";
+        searchState = "";
+        searchKadActive = false;
+        searchUiStates.clear();
+        searchResultLimits.clear();
+        selectedSearchHashes.clear();
+        completedSearchHashes.clear();
+        pausedSearchHashes.clear();
+        queuedSearchHashes.clear();
+        selectedDownloadHashes.clear();
+        selectedSharedHashes.clear();
+
+        pageScrollPositions.clear();
+        listScrollStates.clear();
+        listRows = null;
+        listAdapter = null;
+        lastApiError = null;
+    }
+
     private void addNativeAppearancePanel() {
         LinearLayout group = card();
         TextView heading = bodyText("Native app theme");
@@ -4120,17 +4708,21 @@ public final class MainActivity extends Activity {
         });
         group.addView(theme, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
         TextView languageLabel = bodyText("Interface language"); languageLabel.setTextColor(INK); languageLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD); group.addView(languageLabel);
-        Spinner language = translatedSpinner(new String[] {"English", "Español", "简体中文", "हिंदी"}, nativeLanguage.equals("Español") ? 1 : nativeLanguage.equals("简体中文") ? 2 : nativeLanguage.equals("हिंदी") ? 3 : 0);
+        String[] languages = {"Català", "English", "Español", "Français", "हिंदी", "Italiano",
+                "Nederlands", "Português (Brasil)", "Русский", "简体中文", "Svenska", "Türkçe"};
+        int languageIndex = 1;
+        for (int i = 0; i < languages.length; i++) if (nativeLanguage.equals(languages[i])) languageIndex = i;
+        Spinner language = translatedSpinner(languages, languageIndex);
         language.setId(R.id.native_language);
         language.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
-                String next = position == 0 ? "English" : position == 1 ? "Español" : position == 2 ? "简体中文" : "हिंदी";
+                String next = languages[position];
                 if (!nativeLanguage.equals(next)) { nativeLanguage = next; getSharedPreferences("native_ui", MODE_PRIVATE).edit().putString("language", next).apply(); recreate(); }
             }
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
         });
         group.addView(language, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
-        group.addView(bodyText("The native interface is available in English, Spanish, Simplified Chinese and Hindi. Names and statistics supplied by aMule remain in the core's language."));
+        group.addView(bodyText("The native interface includes English, Catalan, Spanish, French, Hindi, Italian, Dutch, Brazilian Portuguese, Russian, Simplified Chinese, Swedish and Turkish. Names and statistics supplied by aMule remain in the core's language."));
         pageContent.addView(group, marginParams(0, 0, 0, 10));
 
         LinearLayout graphGroup = card();
@@ -4257,7 +4849,7 @@ public final class MainActivity extends Activity {
 
     private static boolean isReadOnlyPreference(String category, String key) {
         if (category.startsWith("remote_controls.external_connections")) return true;
-        return key.equals("daemon_host_name") || key.equals("user_hash") || key.equals("ed2k_enabled")
+        return key.equals("daemon_host_name") || key.equals("user_hash")
                 || key.equals("password_set") || key.equals("download_in_progress") || key.equals("loaded_source")
                 || key.equals("db_path") || key.equals("db_loaded") || key.equals("last_update_status");
     }
@@ -4728,8 +5320,7 @@ public final class MainActivity extends Activity {
         title.setTextColor(INK);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         card.addView(title);
-        TextView note = bodyText("This native UI experiment starts with Downloads and network status. "
-                + "Other sections remain available in the WebView version on the main branch.");
+        TextView note = bodyText("This section is not available yet.");
         note.setPadding(0, dp(10), 0, 0);
         card.addView(note);
         pageContent.addView(card);
@@ -4753,7 +5344,7 @@ public final class MainActivity extends Activity {
         try { version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
         catch (android.content.pm.PackageManager.NameNotFoundException ignored) { }
         about.addView(bodyText("Native Android interface  ·  app version " + version));
-        about.addView(bodyText("The native screens use the aMule core and its local API. The Web UI is also available from the app menu."));
+        about.addView(bodyText("The native interface uses the aMule core and its local API."));
         pageContent.addView(about, marginParams(0, 0, 0, 10));
 
         LinearLayout versions = card();
@@ -4801,9 +5392,6 @@ public final class MainActivity extends Activity {
         contributors.setOnClickListener(view -> showContributors());
         pageContent.addView(contributors, marginParams(0, 0, 0, 10));
 
-        Button web = button("Open full Web UI", true);
-        web.setOnClickListener(view -> startActivity(new Intent(this, WebUiActivity.class)));
-        pageContent.addView(web, marginParams(0, 0, 0, 10));
     }
 
     private void showContributors() {
@@ -4929,13 +5517,65 @@ public final class MainActivity extends Activity {
     }
 
     private Button button(String label, boolean primary) {
-        Button view = new Button(this);
+        boolean guestBlocked = guestMode && isGuestRestrictedAction(label);
+        Button view = new RoleActionButton(guestBlocked);
         view.setText(tr(label));
         view.setTextSize(12);
         view.setAllCaps(false);
         view.setTextColor(primary ? (darkMode ? Color.rgb(20, 29, 41) : Color.WHITE) : INK);
         view.setBackgroundTintList(android.content.res.ColorStateList.valueOf(primary ? BLUE : SURFACE));
+        if (guestBlocked) {
+            view.setEnabled(false);
+            view.setAlpha(0.55f);
+            view.setContentDescription(tr(label) + ". " + tr("Not available in guest mode"));
+        }
         return view;
+    }
+
+    /** Keeps guest-only actions visibly disabled while still explaining a tap. */
+    private final class RoleActionButton extends Button {
+        private final boolean guestBlocked;
+
+        RoleActionButton(boolean guestBlocked) {
+            super(MainActivity.this);
+            this.guestBlocked = guestBlocked;
+        }
+
+        @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+            if (guestBlocked) {
+                if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP) {
+                    nativeToast("Not available in guest mode", Toast.LENGTH_SHORT).show();
+                }
+                return true;
+            }
+            return super.dispatchTouchEvent(event);
+        }
+    }
+
+    private boolean isGuestRestrictedAction(String label) {
+        if (selectedPage.equals("Preferences")) return true;
+        if (label.startsWith("eD2k:") || label.startsWith("Kad:")) return true;
+        switch (label) {
+            case "Manage categories": case "Add ed2k or magnet link": case "Clear completed downloads":
+            case "Resume": case "Pause": case "Delete": case "Cancel": case "Priority": case "Category":
+            case "Use this filename": case "Edit your comment and rating": case "Get comments from Kad":
+            case "Disable automatic source swapping": case "Enable automatic source swapping":
+            case "Swap sources here": case "Swap sources elsewhere": case "Update server list":
+            case "Update Kad nodes": case "Add server": case "Connect": case "Disconnect":
+            case "Make temporary": case "Make permanent": case "Remove": case "Stop search":
+            case "Add to downloads": case "Reload shared files": case "Refresh all media metadata":
+            case "Set selected priority": case "Verify": case "Add friend": case "Remove friend slot":
+            case "Set friend slot": case "Remove friend": case "Bootstrap from node": case "Send":
+            case "Apply credential changes": case "Check for updates": case "Edit remote details":
+                return true;
+            default:
+                break;
+        }
+        if (label.startsWith("Download selected  ·  ") || label.startsWith("Actions for ")) return true;
+        if (label.startsWith("Priority: ")) return true;
+        if (label.startsWith("Checking for updates")) return true;
+        if (label.equals("Clear log") || label.equals("Clear aMule log")) return true;
+        return false;
     }
 
     private TextView bodyText(String value) {

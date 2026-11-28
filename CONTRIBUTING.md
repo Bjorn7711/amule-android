@@ -3,7 +3,7 @@
 The repository has two app interfaces:
 
 - `main` builds the WebView interface.
-- `native-android-ui-experiment` builds the native Android interface and includes the Web UI in its menu.
+- `native-android-ui-experiment` builds the native Android interface.
 
 Both branches use the same application ID, Android service, completed-download exporter, native aMule binaries and core patch. Their APKs replace one another when installed on the same device.
 

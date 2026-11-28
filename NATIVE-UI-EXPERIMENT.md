@@ -2,7 +2,7 @@
 
 This branch explores a native Android frontend for the Android aMule preview. It remains separate from the existing `main` branch.
 
-The app runs the same native aMule daemon as the main branch. The Android UI talks to the bundled `amuleapi` service on loopback. The existing WebView remains available from the app menu.
+The app runs the native aMule daemon and talks to the bundled `amuleapi` service on loopback. It supports standalone use and a remote core over encrypted EC, while keeping the API connection local to the phone. This branch uses the native interface; the earlier WebView interface remains on `main`.
 
 ## Screenshots
 
@@ -28,14 +28,14 @@ These screenshots were captured from the English interface on an Android 16 (API
 - **Clients:** switch between connected clients and known clients, filter by name/address/software, sort and page through results, inspect live client details and browse a connected peer's shared files.
 - **Shared files:** filter by filename and upload state, sort by name/size/upload rate/lifetime uploaded bytes, select multiple files for upload-priority changes, reload the share list, request metadata refresh, verify a file, and open file details including media metadata and uploading clients.
 - **Messages:** conversation list with last-message preview, friends controls and add-friend flow. Open conversations load recent history, send messages and poll for incoming/outgoing messages while the dialog is open.
-- **Appearance:** local System/Light/Dark theme, English/Spanish interface choice and graph range. Spanish covers navigation, preference sections and main screen controls; aMule-provided names, logs, statistics values and some less common strings remain in the daemon/UI language.
+- **Appearance:** local System/Light/Dark theme, twelve interface languages and graph range. The native app reuses shared locale catalogs when labels match and has dedicated native catalogs for Spanish, Simplified Chinese and Hindi. Unmatched native-only labels fall back to English; aMule-provided names, logs, statistics values and user-authored messages remain in their original language.
 - **About:** Android app version, aMule API and daemon versions, API version, update status, and the configured update-check action.
 - Native search includes Global/Kad/Local search, filters, sorting, per-search state, selection and result details. Native preferences cover the settings exposed by the API.
-- The Full Web UI remains available from the app menu for additional controls and workflows.
+- **Guest access:** when guest access is enabled in the local API, users can switch from administrator access to a verified guest session. The guest password is stored encrypted with Android Keystore, server-changing buttons are dimmed and disabled with a short explanation on tap, chat sending is unavailable, and the API enforces guest permissions. The account choice survives app restarts.
 
 ## Implementation notes
 
-Mobile cards present data from the API; client and server lists load 50 records at a time; graph controls offer four fixed ranges. The Spanish UI translates app-owned labels and controls; filenames, server/client names, logs and message text supplied by aMule or the user remain as supplied. Some per-file detail operations depend on the API endpoints supported by the connected aMule build. The Full Web UI provides its own controls from the app menu.
+Mobile cards present data from the API; client and server lists load 50 records at a time; graph controls offer four fixed ranges. Some per-file detail operations depend on the API endpoints supported by the connected aMule build.
 
 The native UI subscribes to the API's server-sent event stream and refreshes the affected screen when events arrive. REST polling remains as a fallback and periodic reconciliation. Open chat dialogs also poll for new messages every three seconds while visible. Long-lived graph history depends on the data the daemon retains and the selected sample interval.
 

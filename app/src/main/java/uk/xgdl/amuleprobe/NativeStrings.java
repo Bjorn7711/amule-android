@@ -17,6 +17,7 @@ final class NativeStrings {
     private final Map<String, String> chineseCatalog = new HashMap<>();
     private final Map<String, String> hindiCatalog = new HashMap<>();
     private final Map<String, String> words = new HashMap<>();
+    private final Map<String, Map<String, String>> sharedCatalogs = new HashMap<>();
 
     NativeStrings(Context context) {
         this.context = context;
@@ -24,6 +25,7 @@ final class NativeStrings {
         loadSpanishCatalog();
         loadChineseCatalog();
         loadHindiCatalog();
+        loadAdditionalCatalogs();
     }
 
     private void loadCommonWords() {
@@ -32,7 +34,6 @@ final class NativeStrings {
         words.put("Contributors", "Colaboradores"); words.put("Could not load contributors", "No se pudo cargar la lista de colaboradores");
         words.put("Conversations", "Conversaciones"); words.put("Connected clients", "Clientes conectados"); words.put("Known clients", "Clientes conocidos");
         words.put("Friend controls", "Controles de amigos");
-        words.put("Full Web UI", "Interfaz web completa");
         words.put("Appearance", "Apariencia"); words.put("General", "General"); words.put("Connection", "Conexión"); words.put("Directories", "Directorios");
         words.put("Servers", "Servidores"); words.put("Files", "Archivos"); words.put("Security", "Seguridad"); words.put("GeoIP", "GeoIP");
         words.put("Proxy", "Proxy"); words.put("Message filter", "Filtro de mensajes"); words.put("Remote controls", "Controles remotos");
@@ -64,7 +65,11 @@ final class NativeStrings {
         if (runtime != null) return runtime;
         if (language.equals("简体中文")) return translateChinese(value);
         if (language.equals("हिंदी")) return translateHindi(value);
-        if (!language.equals("Español")) return value;
+        if (!language.equals("Español")) {
+            Map<String, String> catalog = sharedCatalogs.get(language);
+            if (catalog != null && catalog.containsKey(value)) return catalog.get(value);
+            return value;
+        }
         String translated = spanishCatalog.get(value);
         if (translated == null) translated = words.get(value);
         if (translated != null) return translated;
@@ -108,6 +113,7 @@ final class NativeStrings {
     /** Translate app-generated messages while preserving inserted counts and error details. */
     private String translateRuntimeMessage(String value, String language) {
         if (language.equals("English")) return null;
+        if (!language.equals("Español") && !language.equals("简体中文") && !language.equals("हिंदी")) return null;
         int addedSuffix = value.indexOf(" added; remaining files failed: ");
         if (addedSuffix > 0 && value.substring(0, addedSuffix).matches("\\d+")) {
             String count = value.substring(0, addedSuffix);
@@ -375,6 +381,34 @@ final class NativeStrings {
                 spanishCatalog.put(source, nativeSpanish.optString(source, source));
             }
         } catch (Exception ignored) { /* The hand-written common labels remain available. */ }
+    }
+
+    /** Loads shared upstream locale strings for translations missing from native catalogs. */
+    private void loadAdditionalCatalogs() {
+        String[][] languages = {
+                {"Català", "ca"}, {"Français", "fr"}, {"Italiano", "it"},
+                {"Nederlands", "nl"}, {"Português (Brasil)", "pt-BR"},
+                {"Русский", "ru"}, {"Svenska", "sv"}, {"Türkçe", "tr"}
+        };
+        try {
+            JSONObject english = new JSONObject(readAsset("i18n/catalog-en.json"));
+            for (String[] language : languages) {
+                JSONObject translated = new JSONObject(readAsset("i18n/catalog-" + language[1] + ".json"));
+                Map<String, String> catalog = new HashMap<>();
+                java.util.Iterator<String> keys = english.keys();
+                while (keys.hasNext()) {
+                    String key = keys.next();
+                    String source = english.optString(key, "");
+                    String result = translated.optString(key, "");
+                    if (!source.isEmpty() && !result.isEmpty() && !source.equals(result)) {
+                        catalog.put(source, result);
+                    }
+                }
+                sharedCatalogs.put(language[0], catalog);
+            }
+        } catch (Exception ignored) {
+            // Existing hand-written translations remain available if an asset is unavailable.
+        }
     }
 
     private String readAsset(String path) throws IOException {

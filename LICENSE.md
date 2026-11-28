@@ -4,8 +4,7 @@ The Android wrapper and Android-specific aMule changes in this project are
 released under the GNU General Public License, version 2 or later
 (GPL-2.0-or-later), on the same terms as aMule. The full GPL version 2 text
 follows. Third-party components retain their own licences; see
-[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) and the notices beside the
-vendored Web UI components.
+[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
 
 # GNU GENERAL PUBLIC LICENSE
 

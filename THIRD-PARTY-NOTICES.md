@@ -13,4 +13,4 @@ The aMule core is licensed under GPL-2.0-or-later; see [LICENSE.md](LICENSE.md).
 | Expat (via wxWidgets) | bundled with wxWidgets 3.3.3 | MIT | [Expat](licenses/native/Expat-COPYING.txt) |
 | zlib | 1.3.0.1, Android NDK 28.2.13676358 | zlib license | [zlib notice](licenses/native/zlib-LICENSE.txt) |
 
-The responsive web UI includes Preact and htm. Their licence notices are retained beside the vendored files in `app/src/main/assets/webui/js/vendor/`. This notice list describes the libraries identified in the included ARM64 executables; it is not a general list of optional aMule build features.
+This notice list describes the libraries identified in the included ARM64 executables; it is not a general list of optional aMule build features.

@@ -1,5 +1,22 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
+}
+
+val releaseSigningPropertiesPath = System.getenv("AMULE_RELEASE_SIGNING_PROPERTIES")
+val releaseSigningProperties = Properties().apply {
+    if (!releaseSigningPropertiesPath.isNullOrBlank()) {
+        FileInputStream(releaseSigningPropertiesPath).use(::load)
+    }
+}
+val releaseSigningConfigured = releaseSigningProperties.containsKey("storeFile")
+val releaseTaskRequested = gradle.startParameter.taskNames.any {
+    it.contains("release", ignoreCase = true)
+}
+if (releaseTaskRequested && !releaseSigningConfigured) {
+    throw GradleException("Set AMULE_RELEASE_SIGNING_PROPERTIES to the protected release signing properties file.")
 }
 
 android {
@@ -7,12 +24,23 @@ android {
     compileSdk = 36
     ndkVersion = "28.2.13676358"
 
+    signingConfigs {
+        create("release") {
+            if (releaseSigningConfigured) {
+                storeFile = file(releaseSigningProperties.getProperty("storeFile"))
+                storePassword = releaseSigningProperties.getProperty("storePassword")
+                keyAlias = releaseSigningProperties.getProperty("keyAlias")
+                keyPassword = releaseSigningProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     defaultConfig {
         applicationId = "uk.xgdl.amuleprobe"
         minSdk = 33
         targetSdk = 36
-        versionCode = 10
-        versionName = "0.1.9"
+        versionCode = 11
+        versionName = "0.1.10"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -28,6 +56,14 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            if (releaseSigningConfigured) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 }
