@@ -40,4 +40,4 @@ The removal is limited to the Android WebView interface. It does not remove aMul
 
 The APK supports ARM64 devices running Android 13 or newer. Remote mode requires a reachable aMule core with EC enabled and the correct EC credentials.
 
-Please report bugs or request features through the [GitHub issue tracker](https://github.com/XG-DL/amule-android-preview/issues). Include the app version, Android version, device model and steps to reproduce. Do not post passwords or private connection details.
+Please report bugs or request features through the [GitHub issue tracker](https://github.com/XG-DL/amule-android/issues). Include the app version, Android version, device model and steps to reproduce. Do not post passwords or private connection details.

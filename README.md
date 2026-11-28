@@ -53,7 +53,7 @@ The bundled aMule core includes local-router UPnP port mapping. It is off by def
 
 ## Build and install
 
-Download the latest **[aMule for Android release APK](https://github.com/XG-DL/amule-android-preview/releases)** and install it on an ARM64 Android 13 or newer device. Android may ask you to allow installs from the app you used to open the APK. The APK packages the included ARM64 executables; it does not recompile the aMule core.
+Download the latest **[aMule for Android release APK](https://github.com/XG-DL/amule-android/releases)** and install it on an ARM64 Android 13 or newer device. Android may ask you to allow installs from the app you used to open the APK. The APK packages the included ARM64 executables; it does not recompile the aMule core.
 
 Completed-download history import/export requires matching history API support in the bundled aMule core; that support is not included in this release.
 
@@ -76,7 +76,7 @@ Project maintainers can prepare the signed release APK with `python3 scripts/bui
 
 ## Support and feedback
 
-Please report bugs and request features through the [GitHub issue tracker](https://github.com/XG-DL/amule-android-preview/issues). Include the app version, Android version and device model, plus steps to reproduce. Do not include passwords or private connection details.
+Please report bugs and request features through the [GitHub issue tracker](https://github.com/XG-DL/amule-android/issues). Include the app version, Android version and device model, plus steps to reproduce. Do not include passwords or private connection details.
 
 The included native binaries were built from [aMule commit `f1d4b19`](https://github.com/amule-org/amule/commit/f1d4b19ed01d07c6509d2d751219e4a1405c661c) plus [the Android core patch](native-core/android-core.patch). The separate [native-core build guide](native-core/README.md) and [dependency build script](native-core/build-android-deps.sh) document how to reproduce those binaries.
 

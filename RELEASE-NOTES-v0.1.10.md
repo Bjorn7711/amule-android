@@ -17,4 +17,4 @@ This is the first full release of the native Android application.
 
 ## Report bugs or request features
 
-Use the [GitHub issue tracker](https://github.com/XG-DL/amule-android-preview/issues). Include the app version, Android version, device model and steps to reproduce. Do not post passwords or private connection details.
+Use the [GitHub issue tracker](https://github.com/XG-DL/amule-android/issues). Include the app version, Android version, device model and steps to reproduce. Do not post passwords or private connection details.
