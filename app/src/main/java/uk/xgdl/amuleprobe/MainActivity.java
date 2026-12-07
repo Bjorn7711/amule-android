@@ -178,6 +178,7 @@ public final class MainActivity extends Activity {
     private String searchTypeChoice = "Global";
     private String searchResultFilter = "";
     private String searchResultHave = "All";
+    private boolean hideKnownSearchResults = true;
     private String searchResultSort = "Sources";
     private boolean searchResultSortDescending = true;
     private int searchFilterDebounceSearchId;
@@ -228,6 +229,7 @@ public final class MainActivity extends Activity {
         final Set<String> hiddenFields = new HashSet<>();
         String filter = "";
         String have = "All";
+        boolean hideKnown = true;
         String sort = "Sources";
         boolean sortDescending = true;
 
@@ -247,6 +249,7 @@ public final class MainActivity extends Activity {
         state.selectedHashes.addAll(selectedSearchHashes);
         state.filter = searchResultFilter;
         state.have = searchResultHave;
+        state.hideKnown = hideKnownSearchResults;
         state.sort = searchResultSort;
         state.sortDescending = searchResultSortDescending;
         state.hiddenFields.clear();
@@ -259,6 +262,7 @@ public final class MainActivity extends Activity {
         selectedSearchHashes.addAll(state.selectedHashes);
         searchResultFilter = state.filter;
         searchResultHave = state.have;
+        hideKnownSearchResults = state.hideKnown;
         searchResultSort = state.sort;
         searchResultSortDescending = state.sortDescending;
         hiddenSearchFields.clear();
@@ -3131,6 +3135,23 @@ public final class MainActivity extends Activity {
         updateSearchLoadMoreFooter();
     }
 
+    private boolean isKnownSearchResult(JSONObject result) {
+        String hash = result.optString("hash", "");
+        String resultStatus = result.optString("status", "").toLowerCase(java.util.Locale.ROOT);
+        boolean currentlyCompleted = !hash.isEmpty() && completedSearchHashes.contains(hash);
+        boolean previouslyDownloaded = result.has("completed_before")
+                ? result.optBoolean("completed_before") : resultStatus.equals("downloaded");
+        boolean availableLocally = result.optBoolean("available_locally") || result.optBoolean("already_downloaded");
+        boolean previouslyCanceled = resultStatus.equals("canceled") || resultStatus.equals("cancelled");
+        boolean isPaused = !hash.isEmpty() && pausedSearchHashes.contains(hash) || resultStatus.equals("paused");
+        boolean inProgress = !hash.isEmpty() && queuedSearchHashes.contains(hash)
+                || resultStatus.equals("queued") || resultStatus.equals("queued_canceled")
+                || resultStatus.equals("downloading") || resultStatus.equals("in_progress")
+                || resultStatus.equals("in progress");
+        return currentlyCompleted || previouslyDownloaded || availableLocally
+                || previouslyCanceled || isPaused || inProgress;
+    }
+
     private JSONArray filteredSearchResults() {
         ArrayList<JSONObject> visibleResults = new ArrayList<>();
         String needle = searchResultFilter.trim().toLowerCase(java.util.Locale.ROOT);
@@ -3142,6 +3163,7 @@ public final class MainActivity extends Activity {
                     media.optString("artist", "") + " " + media.optString("album", "") + " " + media.optString("title", ""));
             if (!needle.isEmpty() && !searchable.toLowerCase(java.util.Locale.ROOT).contains(needle)) continue;
             boolean have = item.optBoolean("already_downloaded");
+            if (hideKnownSearchResults && isKnownSearchResult(item)) continue;
             if (searchResultHave.equals("Have") && !have) continue;
             if (searchResultHave.equals("Not in downloads") && have) continue;
             visibleResults.add(item);
@@ -3430,6 +3452,18 @@ public final class MainActivity extends Activity {
         });
         optionRow.addView(have, new LinearLayout.LayoutParams(0, dp(48), 1));
         tools.addView(optionRow);
+        CheckBox hideKnown = new CheckBox(this);
+        hideKnown.setText(tr("Hide known (downloaded, downloading, paused, canceled, or already available)"));
+        hideKnown.setTextColor(INK);
+        hideKnown.setButtonTintList(android.content.res.ColorStateList.valueOf(BLUE));
+        hideKnown.setChecked(hideKnownSearchResults);
+        hideKnown.setOnCheckedChangeListener((button, checked) -> {
+            if (hideKnownSearchResults == checked) return;
+            hideKnownSearchResults = checked;
+            saveActiveSearchUiState();
+            updateSearchRows();
+        });
+        tools.addView(hideKnown, marginParams(0, 2, 0, 0));
         Button fields = button("Choose result details", false);
         fields.setOnClickListener(view -> showSearchResultFields());
         tools.addView(fields, marginParams(0, 4, 0, 0));
@@ -5700,6 +5734,7 @@ public final class MainActivity extends Activity {
         outState.putInt("native_active_search", activeSearchId);
         outState.putString("native_search_filter", searchResultFilter);
         outState.putString("native_search_have", searchResultHave);
+        outState.putBoolean("native_search_hide_known", hideKnownSearchResults);
         outState.putString("native_search_sort", searchResultSort);
         outState.putBoolean("native_search_sort_descending", searchResultSortDescending);
         saveSet(outState, "native_search_hidden", hiddenSearchFields);
@@ -5709,6 +5744,7 @@ public final class MainActivity extends Activity {
             Bundle saved = new Bundle();
             saved.putString("filter", search.filter);
             saved.putString("have", search.have);
+            saved.putBoolean("hide_known", search.hideKnown);
             saved.putString("sort", search.sort);
             saved.putBoolean("sort_descending", search.sortDescending);
             saveSet(saved, "selected", search.selectedHashes);
@@ -5757,6 +5793,7 @@ public final class MainActivity extends Activity {
         activeSearchId = state.getInt("native_active_search", activeSearchId);
         searchResultFilter = state.getString("native_search_filter", searchResultFilter);
         searchResultHave = state.getString("native_search_have", searchResultHave);
+        hideKnownSearchResults = state.getBoolean("native_search_hide_known", hideKnownSearchResults);
         searchResultSort = state.getString("native_search_sort", searchResultSort);
         searchResultSortDescending = state.getBoolean("native_search_sort_descending", searchResultSortDescending);
         restoreSet(state, "native_search_hidden", hiddenSearchFields);
@@ -5769,6 +5806,7 @@ public final class MainActivity extends Activity {
                 SearchUiState search = searchUiState(id);
                 search.filter = saved.getString("filter", search.filter);
                 search.have = saved.getString("have", search.have);
+                search.hideKnown = saved.getBoolean("hide_known", search.hideKnown);
                 search.sort = saved.getString("sort", search.sort);
                 search.sortDescending = saved.getBoolean("sort_descending", search.sortDescending);
                 restoreSet(saved, "selected", search.selectedHashes);
