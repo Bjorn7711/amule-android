@@ -3453,7 +3453,7 @@ public final class MainActivity extends Activity {
         optionRow.addView(have, new LinearLayout.LayoutParams(0, dp(48), 1));
         tools.addView(optionRow);
         CheckBox hideKnown = new CheckBox(this);
-        hideKnown.setText(tr("Hide known (downloaded, downloading, paused, canceled, or already available)"));
+        hideKnown.setText(tr("Hide known files"));
         hideKnown.setTextColor(INK);
         hideKnown.setButtonTintList(android.content.res.ColorStateList.valueOf(BLUE));
         hideKnown.setChecked(hideKnownSearchResults);
