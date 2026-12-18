@@ -46,6 +46,7 @@ final class NativeStrings {
         words.put("Software", "Programa"); words.put("Download speed", "Velocidad de descarga"); words.put("Upload speed", "Velocidad de subida");
         words.put("Make permanent", "Hacer permanente"); words.put("Make temporary", "Hacer temporal"); words.put("Temporary", "Temporal"); words.put("Permanent", "Permanente");
         words.put("Apply filter", "Aplicar filtro"); words.put("Load more servers", "Cargar más servidores"); words.put("Load more clients", "Cargar más clientes");
+        words.put("Hide known", "Ocultar archivos conocidos");
         words.put("Name", "Nombre"); words.put("Users", "Usuarios"); words.put("Ping", "Latencia");
         words.put("Filter by server name or address", "Filtrar por nombre o dirección del servidor");
         words.put("Filter by name, address or software", "Filtrar por nombre, dirección o programa");
@@ -194,6 +195,7 @@ final class NativeStrings {
         String translated = chineseCatalog.get(value);
         if (translated != null) return translated;
         if (value.startsWith("All  ")) return "总计  " + value.substring("All  ".length());
+        if (value.startsWith("V ")) return "版本 " + value.substring("V ".length());
         if (value.startsWith("Download queue  ·  ")) {
             return "下载队列  ·  " + value.substring("Download queue  ·  ".length())
                     .replace(" shown of ", " 个已显示，共 ").replace(" selected", " 个已选择");
@@ -212,7 +214,7 @@ final class NativeStrings {
         String[][] prefixes = {
                 {"Shared files  ·  ", "共享文件  ·  "}, {"Comments  ·  ", "评论  ·  "},
                 {"Conversations  ·  ", "对话  ·  "}, {"Connected clients  ·  ", "已连接客户端  ·  "},
-                {"Known clients  ·  ", "已知客户端  ·  "}, {"Native Android interface  ·  app version ", "原生 Android 界面  ·  应用版本 "},
+                {"Known clients  ·  ", "已知客户端  ·  "},
                 {"This session  ·  downloaded ", "本次会话  ·  已下载 "}, {"Uploaded this session ", "本次会话已上传 "},
                 {"Downloaded ", "已下载 "}, {"Upload: ", "上传："}, {"Download: ", "下载："},
                 {"aMule daemon: ", "aMule 守护进程："}, {"Last checked: ", "上次检查："},
@@ -246,6 +248,7 @@ final class NativeStrings {
         String translated = hindiCatalog.get(value);
         if (translated != null) return translated;
         if (value.startsWith("All  ")) return "कुल  " + value.substring("All  ".length());
+        if (value.startsWith("V ")) return "संस्करण " + value.substring("V ".length());
         if (value.startsWith("Download queue  ·  ")) {
             return "डाउनलोड कतार  ·  " + value.substring("Download queue  ·  ".length())
                     .replace(" shown of ", " दिखाए गए, कुल ").replace(" selected", " चुने गए");
