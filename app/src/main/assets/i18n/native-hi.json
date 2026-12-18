@@ -575,7 +575,7 @@
   "Upload slots": "स्लॉट अपलोड करें",
   "Close search ": "खोज बंद करें",
   "live · polling": "लाइव · मतदान",
-  "The native interface is available in English, Spanish, Simplified Chinese and Hindi. Names and statistics supplied by aMule remain in the core's language.": "मूल इंटरफ़ेस अंग्रेज़ी, स्पेनिश, सरलीकृत चीनी और हिंदी में उपलब्ध है। aMule से मिलने वाले नाम और आँकड़े कोर की भाषा में ही रहते हैं।",
+  "The native interface is available in English, Catalan, Spanish, French, Hindi, Italian, Dutch, Brazilian Portuguese, Russian, Simplified Chinese, Swedish and Turkish. Names and statistics supplied by aMule remain in the core's language.": "मूल इंटरफ़ेस अंग्रेज़ी, कैटलन, स्पेनिश, फ़्रेंच, हिंदी, इतालवी, डच, ब्राज़ीली पुर्तगाली, रूसी, सरलीकृत चीनी, स्वीडिश और तुर्की में उपलब्ध है। aMule से मिलने वाले नाम और आँकड़े कोर की भाषा में ही रहते हैं।",
   "Comment and rating saved": "टिप्पणी और रेटिंग सहेजी गई",
   "Log cleared": "लॉग साफ़ किया गया",
   "Category change failed: ": "श्रेणी बदलना विफल रहा: ",
@@ -617,5 +617,6 @@
   "Remote EC password": "रिमोट EC पासवर्ड",
   "Leave blank to keep the saved password": "सहेजा गया पासवर्ड रखने के लिए इसे खाली छोड़ें",
   "Hold to show password": "पासवर्ड दिखाने के लिए दबाकर रखें",
-  "Show": "दिखाएँ"
+  "Show": "दिखाएँ",
+  "Hide known": "ज्ञात फ़ाइलें छिपाएँ"
 }
