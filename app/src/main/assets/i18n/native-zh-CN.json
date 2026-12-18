@@ -93,7 +93,7 @@
   "1 hour": "1 小时",
   "6 hours": "6 小时",
   "24 hours": "24 小时",
-  "The native interface is available in English, Spanish, Simplified Chinese and Hindi. Names and statistics supplied by aMule remain in the core's language.": "原生界面支持英语、西班牙语、简体中文和印地语。aMule 核心提供的名称和统计信息仍使用核心所用的语言。",
+  "The native interface is available in English, Catalan, Spanish, French, Hindi, Italian, Dutch, Brazilian Portuguese, Russian, Simplified Chinese, Swedish and Turkish. Names and statistics supplied by aMule remain in the core's language.": "原生界面支持英语、加泰罗尼亚语、西班牙语、法语、印地语、意大利语、荷兰语、巴西葡萄牙语、俄语、简体中文、瑞典语和土耳其语。aMule 核心提供的名称和统计信息仍使用核心所用的语言。",
   "Appearance choices are saved on this Android device and do not change daemon preferences.": "外观选项保存在此 Android 设备上，不会更改守护进程的设置。",
   "Starting aMule…": "正在启动 aMule…",
   "aMule could not start": "aMule 无法启动",
@@ -617,5 +617,6 @@
   "Remote EC password": "远程 EC 密码",
   "Leave blank to keep the saved password": "留空以保留已保存的密码",
   "Hold to show password": "按住以显示密码",
-  "Show": "显示"
+  "Show": "显示",
+  "Hide known": "隐藏已知文件"
 }
