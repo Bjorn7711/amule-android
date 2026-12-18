@@ -495,7 +495,7 @@
   "Buddy State": "Estado del contacto Kad",
   "Buddy Ip": "IP del contacto Kad",
   "Buddy Port": "Puerto del contacto Kad",
-  "The native interface is available in English, Spanish, Simplified Chinese and Hindi. Names and statistics supplied by aMule remain in the core's language.": "La interfaz nativa está disponible en inglés, español, chino simplificado e hindi. Los nombres y estadísticas proporcionados por aMule mantienen el idioma del núcleo.",
+  "The native interface is available in English, Catalan, Spanish, French, Hindi, Italian, Dutch, Brazilian Portuguese, Russian, Simplified Chinese, Swedish and Turkish. Names and statistics supplied by aMule remain in the core's language.": "La interfaz nativa está disponible en inglés, catalán, español, francés, hindi, italiano, neerlandés, portugués de Brasil, ruso, chino simplificado, sueco y turco. Los nombres y estadísticas proporcionados por aMule mantienen el idioma del núcleo.",
   "Comment and rating saved": "Comentario y valoración guardados",
   "Log cleared": "Registro borrado",
   "Category change failed: ": "No se pudo cambiar la categoría: ",
@@ -538,5 +538,6 @@
   "Remote EC password": "Contraseña EC remota",
   "Leave blank to keep the saved password": "Déjalo en blanco para conservar la contraseña guardada",
   "Hold to show password": "Mantén pulsado para mostrar la contraseña",
-  "Show": "Mostrar"
+  "Show": "Mostrar",
+  "Hide known": "Ocultar archivos conocidos"
 }
